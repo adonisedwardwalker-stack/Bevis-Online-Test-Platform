@@ -1,5 +1,5 @@
 // ==========================================================================
-// English Quiz Studio — Firebase v10+ Modular SDK 主程式
+// English Quiz Studio — Firebase v10+ Modular SDK 主程式 (健檢優化最新版 Part 1)
 // ==========================================================================
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
@@ -62,6 +62,7 @@ const state = {
   editorQuestions: [],
   currentDetailSub: null,
   statsMode: "class",
+  currentReviewExamId: null,
   activeListeners: [],
   knownPendingGradeIds: new Set(),
   initialGradeSyncDone: false,
@@ -98,6 +99,10 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function round1(num) {
+  return Math.round((Number(num) || 0) * 10) / 10;
 }
 
 function formatDateTime(ts) {
@@ -252,6 +257,8 @@ function bindGlobalEvents() {
   $("btn-add-fill").addEventListener("click", () => addEditorQuestion("fill"));
   $("input-import-excel").addEventListener("change", handleImportExcel);
   $("form-exam-editor").addEventListener("submit", handleSaveExam);
+  $("review-class-filter").addEventListener("change", renderExamReviewModal);
+  $("btn-export-review-pdf").addEventListener("click", handleExportReviewPdf);
 
   // 批改清單篩選
   $("filter-grading-status").addEventListener("change", renderTeacherGradingList);
@@ -319,6 +326,21 @@ async function loadClassDatalist() {
   }
 }
 
+function watchStudentPendingApproval(uid) {
+  bindListener(`students/${uid}`, (val) => {
+    if (!val || Object.keys(val).length === 0) return;
+    state.profile = val;
+    updateHeaderUI();
+    if (val.status === "approved") {
+      clearRealtimeListeners();
+      showToast("老師已核准你的帳號，歡迎進入！", "success");
+      initStudentWorkspace();
+    } else {
+      renderPendingScreen(val);
+    }
+  });
+}
+
 async function routeAuthenticatedUser(user) {
   showLoading(true, "正在確認身分與權限...");
   clearRealtimeListeners();
@@ -357,6 +379,7 @@ async function routeAuthenticatedUser(user) {
         } else {
           renderPendingScreen(state.profile);
           showOnlyView("view-student-pending");
+          watchStudentPendingApproval(user.uid);
         }
       }
     }
@@ -385,7 +408,7 @@ function renderPendingScreen(profile) {
   } else {
     badge.className = "tag tag-warning";
     badge.textContent = "審核中";
-    desc.textContent = "你的註冊申請已送出，請靜候任課老師在後台點擊「核准」。核准後重新進入即可開始考試。";
+    desc.textContent = "你的註冊申請已送出，請靜候任課老師在後台點擊「核准」。核准後系統會自動為你切換進入！";
     editBtn.classList.add("hidden");
   }
 }
@@ -416,6 +439,7 @@ async function handleStudentRegister(e) {
     updateHeaderUI();
     renderPendingScreen(profile);
     showOnlyView("view-student-pending");
+    watchStudentPendingApproval(state.user.uid);
     showToast("註冊申請已送出，請等待老師核准！", "success");
   } catch (err) {
     showToast(`註冊失敗：${err.message}`, "error");
@@ -457,7 +481,6 @@ async function handleTeacherRegister(e) {
     };
     await set(ref(db, `teachers/${state.user.uid}`), teacherProfile);
 
-    // 自動在後台預先建立班級清單
     const updates = {};
     for (const cName of classNames) {
       const safeKey = encodeURIComponent(cName).replace(/\./g, "_");
@@ -508,6 +531,7 @@ function initStudentWorkspace() {
   bindListener("submissions", (val) => {
     state.submissions = val;
     renderStudentProfileBanner();
+    renderStudentOpenExams();
     renderStudentHistory();
   });
 }
@@ -542,6 +566,7 @@ function renderStudentProfileBanner() {
 function renderStudentOpenExams() {
   const container = $("student-open-exams-list");
   const myClass = state.profile?.className;
+  const mySubs = getStudentSubmissions();
 
   const openExams = Object.values(state.exams)
     .filter((ex) => {
@@ -560,12 +585,18 @@ function renderStudentOpenExams() {
     .map((ex) => {
       const qs = Array.isArray(ex.questions) ? ex.questions : Object.values(ex.questions || {});
       const totalPts = qs.reduce((sum, q) => sum + (Number(q.points) || 0), 0);
+      const doneSub = mySubs.find((s) => s.examId === ex.id && !s.isRetry);
+
       return `
         <div class="exam-card">
           <div>
             <div class="exam-card-top">
               <h4>${escapeHtml(ex.title)}</h4>
-              <span class="tag tag-success">開放中</span>
+              ${
+                doneSub
+                  ? `<span class="tag tag-info">已完成 (${doneSub.score}分)</span>`
+                  : `<span class="tag tag-success">開放中</span>`
+              }
             </div>
             <p class="muted-text">${escapeHtml(ex.description || "請點擊下方按鈕開始作答。")}</p>
             <div class="exam-meta-tags">
@@ -574,9 +605,15 @@ function renderStudentOpenExams() {
             </div>
           </div>
           <div class="exam-card-actions">
-            <button class="btn btn-primary btn-block" onclick="window.__startExam('${ex.id}')">
-              <i class="fa-solid fa-pen"></i> 進入作答
-            </button>
+            ${
+              doneSub
+                ? `<button class="btn btn-outline btn-block" onclick="window.__viewSubDetail('${doneSub.id}')">
+                     <i class="fa-regular fa-file-lines"></i> 檢視作答詳情
+                   </button>`
+                : `<button class="btn btn-primary btn-block" onclick="window.__startExam('${ex.id}')">
+                     <i class="fa-solid fa-pen"></i> 進入作答
+                   </button>`
+            }
           </div>
         </div>
       `;
@@ -587,6 +624,11 @@ function renderStudentOpenExams() {
 window.__startExam = (examId) => {
   const ex = state.exams[examId];
   if (!ex) return;
+  const alreadyDone = getStudentSubmissions().find((s) => s.examId === examId && !s.isRetry);
+  if (alreadyDone) {
+    showToast("這份考卷你已完成作答，請至「歷次考試紀錄」查看詳情。", "warning");
+    return;
+  }
   const qs = Array.isArray(ex.questions) ? ex.questions : Object.values(ex.questions || {});
   startTakingExam({
     id: ex.id,
@@ -658,6 +700,17 @@ async function handleStudentSubmitExam(e) {
   const exam = state.currentTakingExam;
   if (!exam) return;
 
+  // 防重複送出
+  if (!exam.isRetry) {
+    const alreadyDone = getStudentSubmissions().find((s) => s.examId === exam.id && !s.isRetry);
+    if (alreadyDone) {
+      showToast("你已經提交過這份考卷，無法重複交卷。", "warning");
+      state.currentTakingExam = null;
+      showOnlyView("view-student-dashboard");
+      return;
+    }
+  }
+
   showLoading(true, "正在批改與提交考卷...");
   try {
     const formData = new FormData(e.target);
@@ -678,7 +731,7 @@ async function handleStudentSubmitExam(e) {
 
       let earned = 0;
       let isCorrect = false;
-      let reviewStatus = "graded"; // graded | pending
+      let reviewStatus = "graded";
 
       if (q.type === "mcq") {
         if (studentAns.toUpperCase() === correctAns.toUpperCase()) {
@@ -686,12 +739,10 @@ async function handleStudentSubmitExam(e) {
           isCorrect = true;
         }
       } else {
-        // 填充題先做精準比對（包含大小寫）
         if (studentAns === correctAns) {
           earned = pts;
           isCorrect = true;
         } else {
-          // 交由老師即時或事後人工覆核
           reviewStatus = "pending";
           pendingCount++;
           newPendingEntries.push({
@@ -737,7 +788,7 @@ async function handleStudentSubmitExam(e) {
       studentName: state.profile.name,
       className: state.profile.className,
       seatNumber: state.profile.seatNumber,
-      score,
+      score: round1(score),
       totalPoints,
       pendingCount,
       answers,
@@ -757,8 +808,8 @@ async function handleStudentSubmitExam(e) {
     showOnlyView("view-student-dashboard");
     showToast(
       pendingCount > 0
-        ? `交卷成功！目前得分 ${score}/${totalPoints}（有 ${pendingCount} 題填充題待老師覆核）`
-        : `交卷成功！得分 ${score}/${totalPoints} 分`,
+        ? `交卷成功！目前得分 ${round1(score)}/${totalPoints}（有 ${pendingCount} 題填充題待老師覆核）`
+        : `交卷成功！得分 ${round1(score)}/${totalPoints} 分`,
       "success"
     );
   } catch (err) {
@@ -876,6 +927,7 @@ function handleExportPdf() {
   const sub = state.currentDetailSub;
   if (!sub) return;
   const element = $("pdf-export-area");
+  window.scrollTo(0, 0);
   const opt = {
     margin: 10,
     filename: `${sub.className}_${sub.seatNumber}_${sub.studentName}_${sub.examTitle}.pdf`,
@@ -925,9 +977,8 @@ function handleStartWrongRetry() {
     questions: wrongQuestions,
   });
 }
-
 // --------------------------------------------------------------------------
-// 8. 教師端主介面與即時監聽
+// 8. 教師端主介面與即時監聽 (健檢優化最新版 Part 2)
 // --------------------------------------------------------------------------
 function initTeacherWorkspace() {
   showOnlyView("view-teacher-dashboard");
@@ -964,7 +1015,6 @@ function initTeacherWorkspace() {
     state.pendingGrades = val;
     const pendingItems = getPendingGradesArray().filter((g) => g.status === "pending");
 
-    // 偵測新進來的即時待批改通知
     if (state.initialGradeSyncDone) {
       const brandNew = pendingItems.find((g) => !state.knownPendingGradeIds.has(g.id));
       if (brandNew) {
@@ -990,12 +1040,10 @@ function updateTeacherQuickStats() {
   const classCount = Object.keys(state.classes).length;
   const examCount = Object.keys(state.exams).length;
   const pendingGradeCount = getPendingGradesArray().filter((g) => g.status === "pending").length;
-
   $("tea-stat-pending-stu").textContent = pendingStuCount;
   $("tea-stat-classes").textContent = classCount;
   $("tea-stat-exams").textContent = examCount;
   $("tea-stat-pending-grades").textContent = pendingGradeCount;
-
   $("live-pending-count").textContent = pendingGradeCount;
   const tabBadge = $("tab-grading-badge");
   tabBadge.textContent = pendingGradeCount;
@@ -1015,13 +1063,19 @@ function renderTeacherClasses() {
       (c) => `
         <span class="class-chip">
           ${escapeHtml(c.name)}
-          <button type="button" title="刪除班級" onclick="window.__deleteClass('${c.id}', '${escapeHtml(c.name)}')">
+          <button type="button" title="刪除班級" data-delete-class-id="${escapeHtml(c.id)}" data-delete-class-name="${escapeHtml(c.name)}">
             <i class="fa-solid fa-xmark"></i>
           </button>
         </span>
       `
     )
     .join("");
+
+  container.querySelectorAll("[data-delete-class-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      window.__deleteClass(btn.dataset.deleteClassId, btn.dataset.deleteClassName);
+    });
+  });
 }
 
 async function handleTeacherAddClass(e) {
@@ -1044,7 +1098,7 @@ async function handleTeacherAddClass(e) {
 }
 
 window.__deleteClass = async (id, name) => {
-  if (!confirm(`確定要刪除班級「${name}」嗎？`)) return;
+  if (!confirm(`確定要刪除班級「${name}」嗎？（不影響既有學生與成績紀錄）`)) return;
   await remove(ref(db, `classes/${id}`));
   showToast(`已刪除班級「${name}」`, "info");
 };
@@ -1052,7 +1106,6 @@ window.__deleteClass = async (id, name) => {
 function refreshClassSelectors() {
   const list = Object.values(state.classes).sort((a, b) => a.name.localeCompare(b.name));
   const optsHtml = list.map((c) => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}</option>`).join("");
-
   $("filter-student-class").innerHTML = `<option value="ALL">全部班級</option>${optsHtml}`;
   $("stats-select-class").innerHTML = `<option value="ALL">全部班級</option>${optsHtml}`;
   $("existing-classes-datalist").innerHTML = optsHtml;
@@ -1072,12 +1125,10 @@ function renderTeacherPendingStudents() {
   const container = $("teacher-pending-students");
   const pending = Object.values(state.students).filter((s) => s.status === "pending");
   $("pending-stu-label").textContent = `${pending.length} 位待審核`;
-
   if (pending.length === 0) {
     container.innerHTML = `<div class="muted-text">目前沒有待審核的學生申請。</div>`;
     return;
   }
-
   container.innerHTML = pending
     .map(
       (s) => `
@@ -1114,12 +1165,10 @@ function renderTeacherApprovedStudents() {
     list = list.filter((s) => s.className === filterClass);
   }
   list.sort((a, b) => a.className.localeCompare(b.className) || Number(a.seatNumber) - Number(b.seatNumber));
-
   if (list.length === 0) {
     tbody.innerHTML = `<tr><td colspan="5" class="muted-text" style="text-align:center;">尚無符合條件的學生資料</td></tr>`;
     return;
   }
-
   tbody.innerHTML = list
     .map(
       (s) => `
@@ -1170,23 +1219,19 @@ function renderTeacherStats() {
   const thead = $("stats-table-head");
   const tbody = $("stats-table-body");
   const allSubs = Object.values(state.submissions);
-
   if (state.statsMode === "class") {
     const selectedClass = $("stats-select-class").value;
     const filtered = selectedClass && selectedClass !== "ALL"
       ? allSubs.filter((s) => s.className === selectedClass)
       : allSubs;
-
     const scores = filtered.map((s) => Number(s.score) || 0);
     const avg = scores.length ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1) : "0";
     const max = scores.length ? Math.max(...scores) : 0;
-
     kpiArea.innerHTML = `
       <div class="stat-pill"><span class="stat-label">作答總人次</span><span class="stat-value">${filtered.length}</span></div>
       <div class="stat-pill"><span class="stat-label">平均得分</span><span class="stat-value">${avg}</span></div>
       <div class="stat-pill"><span class="stat-label">最高得分</span><span class="stat-value">${max}</span></div>
     `;
-
     thead.innerHTML = `<tr><th>考卷名稱</th><th>作答人次</th><th>平均分</th><th>最高分</th><th>最低分</th></tr>`;
     const grouped = {};
     filtered.forEach((s) => {
@@ -1207,17 +1252,14 @@ function renderTeacherStats() {
     const filtered = allSubs
       .filter((s) => s.studentUid === stuUid)
       .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
-
     const scores = filtered.map((s) => Number(s.score) || 0);
     const avg = scores.length ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1) : "0";
     const max = scores.length ? Math.max(...scores) : 0;
-
     kpiArea.innerHTML = `
       <div class="stat-pill"><span class="stat-label">已完成測驗</span><span class="stat-value">${filtered.length}</span></div>
       <div class="stat-pill"><span class="stat-label">個人平均</span><span class="stat-value">${avg}</span></div>
       <div class="stat-pill"><span class="stat-label">個人最高</span><span class="stat-value">${max}</span></div>
     `;
-
     thead.innerHTML = `<tr><th>考卷名稱</th><th>類型</th><th>作答時間</th><th>得分 / 總分</th><th>操作</th></tr>`;
     tbody.innerHTML = filtered.length
       ? filtered
@@ -1245,7 +1287,6 @@ function renderTeacherExams() {
     container.innerHTML = `<div class="content-card muted-text">尚未建立任何考卷，請點擊右上角「建立新考卷」。</div>`;
     return;
   }
-
   container.innerHTML = list
     .map((ex) => {
       const qs = Array.isArray(ex.questions) ? ex.questions : Object.values(ex.questions || {});
@@ -1267,6 +1308,9 @@ function renderTeacherExams() {
           <div class="exam-card-actions">
             <button class="btn btn-sm ${isOpen ? "btn-warning" : "btn-success"}" onclick="window.__toggleExamStatus('${ex.id}', '${isOpen ? "closed" : "open"}')">
               ${isOpen ? "關閉考試" : "開放作答"}
+            </button>
+            <button class="btn btn-primary btn-sm" onclick="window.__openExamReview('${ex.id}')">
+              <i class="fa-solid fa-magnifying-glass-chart"></i> 檢討模式
             </button>
             <button class="btn btn-outline btn-sm" onclick="window.__editExam('${ex.id}')">編輯</button>
             <button class="btn btn-danger btn-sm" onclick="window.__deleteExam('${ex.id}')">刪除</button>
@@ -1298,11 +1342,9 @@ function openExamEditorModal(exam) {
   $("exam-title").value = exam?.title || "";
   $("exam-desc").value = exam?.description || "";
   $("exam-status").value = exam?.status || "open";
-
   const selectedTargets = exam
     ? (Array.isArray(exam.targetClasses) ? exam.targetClasses : Object.values(exam.targetClasses || {}))
     : [];
-
   const classList = Object.values(state.classes).sort((a, b) => a.name.localeCompare(b.name));
   $("exam-target-classes-checkboxes").innerHTML = classList.length
     ? classList
@@ -1316,7 +1358,6 @@ function openExamEditorModal(exam) {
         )
         .join("")
     : `<span class="muted-text">請先至「人員與班級管理」建立班級。</span>`;
-
   state.editorQuestions = exam
     ? JSON.parse(JSON.stringify(Array.isArray(exam.questions) ? exam.questions : Object.values(exam.questions || {})))
     : [];
@@ -1340,12 +1381,10 @@ function renderEditorQuestions() {
   $("editor-question-count").textContent = state.editorQuestions.length;
   const totalPts = state.editorQuestions.reduce((s, q) => s + (Number(q.points) || 0), 0);
   $("editor-total-points").textContent = totalPts;
-
   if (state.editorQuestions.length === 0) {
     container.innerHTML = `<div class="muted-text">尚未加入任何題目，請點擊上方新增或上傳 Excel 批次匯入。</div>`;
     return;
   }
-
   container.innerHTML = state.editorQuestions
     .map(
       (q, idx) => `
@@ -1411,12 +1450,10 @@ async function handleSaveExam(e) {
   const description = $("exam-desc").value.trim();
   const status = $("exam-status").value;
   const targetClasses = [...document.querySelectorAll(".exam-target-cb:checked")].map((cb) => cb.value);
-
   if (state.editorQuestions.length === 0) {
     showToast("請至少新增一題題目！", "warning");
     return;
   }
-
   showLoading(true, "正在儲存考卷...");
   try {
     await set(ref(db, `exams/${id}`), {
@@ -1437,6 +1474,172 @@ async function handleSaveExam(e) {
   } finally {
     showLoading(false);
   }
+}
+
+// ---------- 教師端檢討模式 ----------
+window.__openExamReview = (examId) => {
+  const exam = state.exams[examId];
+  if (!exam) return;
+  state.currentReviewExamId = examId;
+  const classFilter = $("review-class-filter");
+  const targets = Array.isArray(exam.targetClasses)
+    ? exam.targetClasses
+    : Object.values(exam.targetClasses || {});
+  const classOptions = [...new Set([...targets, ...Object.values(state.classes).map((c) => c.name)])];
+  classFilter.innerHTML =
+    `<option value="ALL">全部班級</option>` +
+    classOptions.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
+  classFilter.value = "ALL";
+  renderExamReviewModal();
+  openModal("modal-exam-review");
+};
+
+function renderExamReviewModal() {
+  const exam = state.exams[state.currentReviewExamId];
+  const area = $("review-pdf-area");
+  if (!exam || !area) return;
+  const selectedClass = $("review-class-filter").value;
+  const questions = Array.isArray(exam.questions)
+    ? exam.questions
+    : Object.values(exam.questions || {});
+  const totalPoints = questions.reduce((s, q) => s + (Number(q.points) || 0), 0);
+  const subs = Object.values(state.submissions).filter((s) => {
+    if (s.examId !== exam.id || s.isRetry) return false;
+    if (selectedClass && selectedClass !== "ALL" && s.className !== selectedClass) return false;
+    return true;
+  });
+  const subCount = subs.length;
+  const scores = subs.map((s) => Number(s.score) || 0);
+  const avgScore = subCount ? (scores.reduce((a, b) => a + b, 0) / subCount).toFixed(1) : "0";
+  const maxScore = subCount ? Math.max(...scores) : 0;
+  const minScore = subCount ? Math.min(...scores) : 0;
+  $("review-modal-title").textContent = `檢討模式 · ${exam.title}`;
+  const questionsHtml = questions
+    .map((q, qIdx) => {
+      let answeredCount = 0;
+      let correctCount = 0;
+      let pendingReviewCount = 0;
+      const optionCounts = { A: 0, B: 0, C: 0, D: 0 };
+      const fillCounts = new Map();
+      subs.forEach((sub) => {
+        const ansList = Array.isArray(sub.answers)
+          ? sub.answers
+          : Object.values(sub.answers || {});
+        const a = ansList[qIdx];
+        if (!a) return;
+        answeredCount++;
+        if (a.reviewStatus === "pending") pendingReviewCount++;
+        if (a.isCorrect) correctCount++;
+        if (q.type === "mcq") {
+          const picked = String(a.studentAnswer || "").trim().toUpperCase();
+          if (picked in optionCounts) optionCounts[picked]++;
+        } else {
+          const text = String(a.studentAnswer || "(未作答)").trim() || "(未作答)";
+          fillCounts.set(text, (fillCounts.get(text) || 0) + 1);
+        }
+      });
+      const correctRate = answeredCount
+        ? Math.round((correctCount / answeredCount) * 100)
+        : 0;
+      let breakdownHtml = "";
+      if (q.type === "mcq") {
+        const opts = q.options || {};
+        const correctKey = String(q.answer || "").trim().toUpperCase();
+        breakdownHtml = ["A", "B", "C", "D"]
+          .filter((k) => opts[k] !== undefined && String(opts[k]).trim() !== "")
+          .map((k) => {
+            const count = optionCounts[k] || 0;
+            const pct = answeredCount ? Math.round((count / answeredCount) * 100) : 0;
+            const isCorrect = k === correctKey;
+            return `
+              <div class="review-option-row">
+                <div class="review-option-meta ${isCorrect ? "is-correct" : ""}">
+                  <span>
+                    <strong>${k}.</strong> ${escapeHtml(opts[k])}
+                    ${isCorrect ? " ✓ 正解" : ""}
+                  </span>
+                  <span>${count} 人（${pct}%）</span>
+                </div>
+                <div class="review-bar-track">
+                  <div class="review-bar-fill ${isCorrect ? "is-correct" : ""}" style="width:${pct}%"></div>
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+      } else {
+        const sortedFill = [...fillCounts.entries()].sort((a, b) => b[1] - a[1]);
+        const correctNorm = normalizeAnswer(q.answer).toLowerCase();
+        breakdownHtml = `
+          <div style="font-size:0.9rem;color:#3e6b5c;font-weight:700;">
+            標準答案：${escapeHtml(q.answer)}
+            ${pendingReviewCount > 0 ? `<span style="color:#b87b24;margin-left:10px;">（尚有 ${pendingReviewCount} 份待覆核）</span>` : ""}
+          </div>
+          <div class="review-fill-chips">
+            ${
+              sortedFill.length
+                ? sortedFill
+                    .map(([text, cnt]) => {
+                      const pct = answeredCount ? Math.round((cnt / answeredCount) * 100) : 0;
+                      const matchAns = normalizeAnswer(text).toLowerCase() === correctNorm;
+                      return `<span class="review-fill-chip ${matchAns ? "is-correct" : ""}">${escapeHtml(text)} · ${cnt} 人 (${pct}%)</span>`;
+                    })
+                    .join("")
+                : `<span class="muted-text">尚無作答資料</span>`
+            }
+          </div>
+        `;
+      }
+      return `
+        <div class="review-q-card">
+          <div class="review-q-head">
+            <div>
+              <span class="tag ${q.type === "mcq" ? "tag-info" : "tag-accent"}">
+                第 ${qIdx + 1} 題 · ${q.type === "mcq" ? "選擇題" : "填充題"}
+              </span>
+              <span class="muted-text" style="margin-left:6px;">${q.points} 分</span>
+            </div>
+            <span class="review-rate-pill">答對率 ${correctRate}%（${correctCount}/${answeredCount}）</span>
+          </div>
+          <div class="question-prompt" style="margin-bottom:10px;">${escapeHtml(q.prompt)}</div>
+          ${breakdownHtml}
+        </div>
+      `;
+    })
+    .join("");
+  area.innerHTML = `
+    <div class="pdf-sheet-header">
+      <h2 style="margin:0 0 6px;font-family:var(--font-serif);">${escapeHtml(exam.title)} — 課堂檢討卷</h2>
+      <p style="margin:0;color:#555;font-size:0.9rem;">
+        篩選範圍：${selectedClass === "ALL" ? "全部班級" : `${escapeHtml(selectedClass)} 班`} ｜
+        題數：${questions.length} 題 ｜ 滿分：${totalPoints} 分
+      </p>
+    </div>
+    <div class="review-summary-grid">
+      <div class="review-kpi"><span>作答人數</span><strong>${subCount}</strong></div>
+      <div class="review-kpi"><span>平均得分</span><strong>${avgScore}</strong></div>
+      <div class="review-kpi"><span>最高得分</span><strong>${maxScore}</strong></div>
+      <div class="review-kpi"><span>最低得分</span><strong>${minScore}</strong></div>
+    </div>
+    ${questionsHtml || `<p class="muted-text">此考卷尚無題目。</p>`}
+  `;
+}
+
+function handleExportReviewPdf() {
+  const exam = state.exams[state.currentReviewExamId];
+  const element = $("review-pdf-area");
+  if (!exam || !element) return;
+  window.scrollTo(0, 0);
+  const cls = $("review-class-filter").value;
+  const opt = {
+    margin: 10,
+    filename: `${exam.title}_檢討卷_${cls}.pdf`,
+    image: { type: "jpeg", quality: 0.98 },
+    html2canvas: { scale: 2 },
+    jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
+  };
+  showToast("正在產生檢討卷 PDF...", "info");
+  html2pdf().set(opt).from(element).save();
 }
 
 // ---------- Excel 範本下載與批次匯入 ----------
@@ -1473,7 +1676,6 @@ function downloadExcelTemplate() {
 function handleImportExcel(e) {
   const file = e.target.files?.[0];
   if (!file) return;
-
   const reader = new FileReader();
   reader.onload = (evt) => {
     try {
@@ -1481,7 +1683,6 @@ function handleImportExcel(e) {
       const wb = XLSX.read(data, { type: "array" });
       const sheet = wb.Sheets[wb.SheetNames[0]];
       const rows = XLSX.utils.sheet_to_json(sheet);
-
       let importedCount = 0;
       rows.forEach((row) => {
         const prompt = String(row["題目"] || "").trim();
@@ -1490,7 +1691,6 @@ function handleImportExcel(e) {
         const type = typeRaw === "fill" || typeRaw.includes("填") ? "fill" : "mcq";
         const answer = String(row["答案"] || "").trim();
         const points = Number(row["配分"]) || 10;
-
         state.editorQuestions.push({
           type,
           prompt,
@@ -1508,7 +1708,6 @@ function handleImportExcel(e) {
         });
         importedCount++;
       });
-
       renderEditorQuestions();
       showToast(`成功從 Excel 匯入 ${importedCount} 題！`, "success");
     } catch (err) {
@@ -1522,6 +1721,7 @@ function handleImportExcel(e) {
 
 // ---------- 填充題即時彈出與事後批改 ----------
 function openLiveGradingModal(item) {
+  const halfPts = round1(item.maxPoints / 2);
   $("live-grading-body").innerHTML = `
     <p>
       <strong>${escapeHtml(item.className)} 班 ${escapeHtml(item.seatNumber)} 號 ${escapeHtml(item.studentName)}</strong>
@@ -1535,7 +1735,7 @@ function openLiveGradingModal(item) {
     </div>
     <div class="grading-actions">
       <button class="btn btn-success btn-sm" onclick="window.__resolveGrade('${item.id}', ${item.maxPoints}, true)">給滿分 (${item.maxPoints})</button>
-      <button class="btn btn-warning btn-sm" onclick="window.__resolveGrade('${item.id}', ${item.maxPoints / 2}, false)">給一半分 (${item.maxPoints / 2})</button>
+      <button class="btn btn-warning btn-sm" onclick="window.__resolveGrade('${item.id}', ${halfPts}, false)">給一半分 (${halfPts})</button>
       <button class="btn btn-danger btn-sm" onclick="window.__resolveGrade('${item.id}', 0, false)">維持錯誤 (0)</button>
     </div>
   `;
@@ -1549,15 +1749,14 @@ function renderTeacherGradingList() {
   if (filter === "pending") {
     items = items.filter((g) => g.status === "pending");
   }
-
   if (items.length === 0) {
     container.innerHTML = `<div class="content-card muted-text">目前沒有符合條件的填充題批改紀錄。</div>`;
     return;
   }
-
   container.innerHTML = items
-    .map(
-      (item) => `
+    .map((item) => {
+      const halfPts = round1(item.maxPoints / 2);
+      return `
         <div class="grading-card ${item.status === "resolved" ? "resolved" : ""}">
           <div class="card-head-inline">
             <div>
@@ -1576,19 +1775,18 @@ function renderTeacherGradingList() {
           </div>
           <div class="grading-actions">
             <button class="btn btn-success btn-sm" onclick="window.__resolveGrade('${item.id}', ${item.maxPoints}, true)">給滿分 (${item.maxPoints})</button>
-            <button class="btn btn-warning btn-sm" onclick="window.__resolveGrade('${item.id}', ${item.maxPoints / 2}, false)">部分給分 (${item.maxPoints / 2})</button>
+            <button class="btn btn-warning btn-sm" onclick="window.__resolveGrade('${item.id}', ${halfPts}, false)">部分給分 (${halfPts})</button>
             <button class="btn btn-danger btn-sm" onclick="window.__resolveGrade('${item.id}', 0, false)">維持錯誤 (0)</button>
           </div>
         </div>
-      `
-    )
+      `;
+    })
     .join("");
 }
 
 window.__resolveGrade = async (pgId, awardedPoints, isCorrect) => {
   const item = state.pendingGrades[pgId];
   if (!item) return;
-
   try {
     const subRef = ref(db, `submissions/${item.submissionId}`);
     const subSnap = await get(subRef);
@@ -1600,22 +1798,19 @@ window.__resolveGrade = async (pgId, awardedPoints, isCorrect) => {
         answers[item.questionIndex].isCorrect = !!isCorrect;
         answers[item.questionIndex].reviewStatus = "graded";
       }
-      const newScore = answers.reduce((sum, a) => sum + (Number(a.earnedPoints) || 0), 0);
+      const newScore = round1(answers.reduce((sum, a) => sum + (Number(a.earnedPoints) || 0), 0));
       const newPendingCount = answers.filter((a) => a.reviewStatus === "pending").length;
-
       await update(subRef, {
         answers,
         score: newScore,
         pendingCount: newPendingCount,
       });
     }
-
     await update(ref(db, `pendingGrades/${pgId}`), {
       status: "resolved",
       awardedPoints: Number(awardedPoints),
       resolvedAt: Date.now(),
     });
-
     closeModal("modal-live-grading");
     showToast(`覆核完成，已給予 ${awardedPoints} 分並同步更新學生成績！`, "success");
   } catch (err) {

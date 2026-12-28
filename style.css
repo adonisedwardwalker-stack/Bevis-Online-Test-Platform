@@ -1306,6 +1306,114 @@ textarea:focus {
   border-radius: 8px;
 }
 
+/* ---------------- 教師端檢討模式樣式 ---------------- */
+.review-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin: 14px 0 22px;
+}
+
+.review-kpi {
+  background: #f6f3ec;
+  border: 1px solid #dfd8ca;
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
+.review-kpi span {
+  display: block;
+  font-size: 0.78rem;
+  color: #6f6a60;
+}
+
+.review-kpi strong {
+  font-size: 1.35rem;
+  color: #2c2a27;
+}
+
+.review-q-card {
+  border: 1px solid #dfd8ca;
+  border-radius: 10px;
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  background: #fffdf9;
+  page-break-inside: avoid;
+}
+
+.review-q-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.review-rate-pill {
+  background: rgba(62, 107, 92, 0.12);
+  color: #3e6b5c;
+  font-weight: 700;
+  font-size: 0.85rem;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+
+.review-option-row {
+  margin-top: 8px;
+}
+
+.review-option-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.88rem;
+  margin-bottom: 4px;
+}
+
+.review-option-meta.is-correct {
+  color: #3c7a57;
+  font-weight: 700;
+}
+
+.review-bar-track {
+  height: 9px;
+  background: #eee9de;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.review-bar-fill {
+  height: 100%;
+  background: #9c9588;
+  border-radius: 999px;
+}
+
+.review-bar-fill.is-correct {
+  background: #3e6b5c;
+}
+
+.review-fill-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.review-fill-chip {
+  background: #f6f3ec;
+  border: 1px solid #dfd8ca;
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 0.84rem;
+}
+
+.review-fill-chip.is-correct {
+  background: rgba(60, 122, 87, 0.12);
+  border-color: rgba(60, 122, 87, 0.35);
+  color: #3c7a57;
+  font-weight: 600;
+}
+
 .pdf-sheet-header {
   border-bottom: 2px solid #3e6b5c;
   padding-bottom: 12px;
